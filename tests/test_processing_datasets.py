@@ -70,6 +70,25 @@ def test_binarize_column_range():
     pd.testing.assert_series_equal(result, expected)
 
 
+@pytest.mark.parametrize(
+    "condition, expected",
+    [
+        (">= 25 AND < 60", [0, 1, 1, 0, 0]),
+        ("< 25 OR >= 60", [1, 0, 0, 1, 1]),
+        ("< 25 OR >= 60 AND < 70", [1, 0, 0, 1, 0]),
+    ],
+)
+def test_binarize_column_boolean_conditions(condition, expected):
+    column = pd.Series([24, 25, 59, 60, 70], index=[5, 6, 7, 8, 9])
+    result = binarize_column(column, condition)
+    pd.testing.assert_series_equal(result, pd.Series(expected, index=column.index))
+
+
+def test_binarize_column_boolean_conditions_custom_labels():
+    result = binarize_column(pd.Series([24, 25, 60]), ">= 25 AND < 60", 7, -1)
+    pd.testing.assert_series_equal(result, pd.Series([-1, 7, -1]))
+
+
 def test_binarize_column_strip_strings():
     column = pd.Series([" a ", " b ", " a ", " c "])
     condition = "a"
