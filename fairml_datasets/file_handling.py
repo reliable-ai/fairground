@@ -8,7 +8,8 @@ various formats into pandas DataFrames.
 
 import tempfile
 from pathlib import Path
-from urllib.request import Request, urlopen, urlretrieve
+import shutil
+from urllib.request import Request, urlopen, Request, urlopen
 import zipfile
 import re
 import pandas as pd
@@ -37,7 +38,23 @@ def _download_file(url: str, destination: Path):
     """
     logger.info(f"Downloading file from internet ({url}).")
 
-    urlretrieve(url, destination)
+    try:
+        with urlopen(Request(url, headers={"User-Agent": "fairml-datasets/fairground"})) as response:
+            with open(destination, "wb") as f:
+                shutil.copyfileobj(response, f)
+    except BaseException:
+        # Clean up
+        Path(destination).unlink(missing_ok=True)
+        raise
+
+
+def url_exists(url: str) -> bool:
+    """Check whether a URL is reachable, using a HEAD request."""
+    try:
+        with urlopen(Request(url, method="HEAD"), timeout=10):
+            return True
+    except Exception:
+        return False
 
 
 def url_exists(url: str) -> bool:

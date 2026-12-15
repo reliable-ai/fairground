@@ -269,6 +269,96 @@ def test_transform_sensitive_values(sample_df):
     assert ones_count >= a_count - 1  # Account for the NA value
 
 
+@pytest.mark.parametrize("mode", [None, "grouping_only", "majority_minority", "none"])
+def test_sensitive_grouping_modes(mode):
+    df = pd.DataFrame(
+        {
+            "age": [24, 24, 25, 59, 60],
+            "other": ["a", "a", "b", "b", "a"],
+            "target": [1, 0, 1, 0, 1],
+        }
+    )
+    options = {} if mode is None else {"transform_sensitive_values": mode}
+    result, _ = transform(
+        df,
+        sensitive_columns=["age", "other"],
+        feature_columns=[],
+        target_column="target",
+        sensitive_grouping={"age": [">= 25 AND < 60", "< 25 OR >= 60"]},
+        **options,
+    )
+    expected_age = [0, 0, 1, 1, 0]
+    if mode == "none":
+        expected_age = df["age"].tolist()
+    elif mode == "majority_minority":
+        # The outside-age group is larger, so grouping's 0 becomes 1.
+        expected_age = [1, 1, 0, 0, 1]
+    assert result["age"].tolist() == expected_age
+    assert result["other"].tolist() == (
+        [1, 1, 0, 0, 1] if mode == "majority_minority" else df["other"].tolist()
+    )
+
+
+@pytest.mark.parametrize(
+    "conditions, expected",
+    [
+        ([">= 0"], [0, 0, 0, 0, 0]),
+        (["< 25", ">= 25 AND < 60", ">= 60"], [0, 1, 1, 2, 2]),
+        (["< 25", "25-30", "> 30 AND < 60", ">= 60"], [0, 1, 2, 3, 3]),
+    ],
+)
+def test_sensitive_grouping_multiple_groups(conditions, expected):
+    df = pd.DataFrame(
+        {"age": [24, 25, 59, 60, 80], "target": [1, 0, 1, 0, 1]}, index=[9, 7, 5, 3, 1]
+    )
+    result, _ = transform(
+        df,
+        sensitive_columns=["age"],
+        feature_columns=[],
+        target_column="target",
+        sensitive_grouping={"age": conditions},
+    )
+    assert result["age"].tolist() == expected
+    assert result.index.equals(df.index)
+
+
+@pytest.mark.parametrize(
+    "conditions, error",
+    [
+        (["< 25", "> 25 AND < 60", ">= 60"], "not exhaustive"),
+        (["<= 25", ">= 25 AND < 60", ">= 60"], "overlaps"),
+        ([], "nonempty list"),
+        ([1, 0], "nonempty list"),
+        ("< 25", "nonempty list"),
+    ],
+)
+def test_sensitive_grouping_multiple_groups_invalid_partition(conditions, error):
+    df = pd.DataFrame({"age": [24, 25, 60], "target": [1, 0, 1]})
+    with pytest.raises(ValueError, match=error):
+        transform(
+            df,
+            sensitive_columns=["age"],
+            feature_columns=[],
+            target_column="target",
+            sensitive_grouping={"age": conditions},
+        )
+
+
+def test_sensitive_grouping_multiple_groups_intersection():
+    df = pd.DataFrame({"age": [24, 25, 60, 70, 80], "target": [1, 0, 1, 0, 1]})
+    options = dict(
+        sensitive_columns=["age"],
+        feature_columns=[],
+        target_column="target",
+        sensitive_grouping={"age": ["< 25", ">= 25 AND < 60", ">= 60"]},
+        transform_sensitive_columns="intersection_binary",
+    )
+    with pytest.raises(ValueError, match="requires sensitive values encoded as 0/1"):
+        transform(df, **options)
+    result, _ = transform(df, transform_sensitive_values="majority_minority", **options)
+    assert result["sensitive_intersection"].tolist() == [0, 0, 1, 1, 1]
+
+
 def test_transform_categorical(sample_df):
     """Test transformation of categorical features."""
     sensitive_columns = ["sensitive_2"]

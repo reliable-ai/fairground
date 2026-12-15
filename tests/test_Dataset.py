@@ -41,6 +41,52 @@ def mock_info_valid(make_info):
     return make_info()
 
 
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_missing_sensitive_grouping(make_info, value):
+    assert Dataset(make_info(sensitive_grouping=value)).get_sensitive_grouping() == {}
+
+
+@pytest.mark.parametrize("value", ["[]", "{"])
+def test_invalid_sensitive_grouping(make_info, value):
+    with pytest.raises(ValueError, match="sensitive_grouping"):
+        Dataset(make_info(sensitive_grouping=value)).get_sensitive_grouping()
+
+
+@pytest.mark.parametrize("conditions", [[">= 0"], ["< 25", "25-59", ">= 60"]])
+def test_parse_sensitive_grouping_any_number(make_info, conditions):
+    grouping = {"age": conditions}
+    dataset = Dataset(make_info(sensitive_grouping=json.dumps(grouping)))
+    assert dataset.get_sensitive_grouping() == grouping
+
+
+def test_bank_sensitive_grouping():
+    for dataset_id in ["bank", "bank_full", "bank_additional", "bank_additional_full"]:
+        dataset = Dataset.from_id(dataset_id)
+        assert dataset.get_sensitive_grouping() == {
+            "age": [">= 25 AND < 60", "< 25 OR >= 60"]
+        }
+        # Group first, then encode the larger (outside-age) group as 1.
+        df = pd.DataFrame(
+            {
+                "age": [24, 24, 24, 25, 59, 60],
+                "marital": ["married"] * 6,
+                "y": ["yes", "no"] * 3,
+            }
+        )
+        result, _ = dataset.binarize(df=df, sensitive_columns=["age"])
+        assert result["sensitive_intersection"].tolist() == [1, 1, 1, 0, 0, 1]
+
+
+@pytest.mark.parametrize("conditions", [[">= 25", "<= 25"], ["> 25", "< 25"]])
+def test_sensitive_grouping_requires_partition(make_info, conditions):
+    dataset = Dataset(
+        make_info(sensitive_grouping=json.dumps({"sensitive_col": conditions}))
+    )
+    df = pd.DataFrame({"sensitive_col": [24, 25, 60], "target_col": ["awesome"] * 3})
+    with pytest.raises(ValueError, match="exactly one group"):
+        dataset.binarize(df=df)
+
+
 @pytest.fixture
 def mock_info_with_warning(make_info):
     """Dataset info with a warning message."""

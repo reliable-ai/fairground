@@ -1,4 +1,5 @@
 import json
+from http.client import HTTPException
 from pathlib import Path
 import warnings
 import numpy as np
@@ -197,13 +198,35 @@ class Dataset:
         target_dir = directory / str(self.dataset_id)
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        return download_dataset(
-            urls=self.get_urls(),
-            filenames=self.get_filenames(),
-            target_directory=target_dir,
-            is_zip=self.info["is_zip"],
-            read_cache=read_cache,
-        )
+        urls = self.get_urls()
+        filenames = self.get_filenames()
+        try:
+            return download_dataset(
+                urls=urls,
+                filenames=filenames,
+                target_directory=target_dir,
+                is_zip=self.info["is_zip"],
+                read_cache=read_cache,
+            )
+        except (OSError, HTTPException):
+            url_list = "\n".join(f"  - {url}" for url in urls)
+            file_list = "\n".join(
+                f"  - {(target_dir / f).resolve()}" for f in filenames
+            )
+            extract_hint = (
+                " (extract the files from the zip archive)"
+                if self.info["is_zip"]
+                else ""
+            )
+            logger.error(
+                f"Failed to download dataset '{self.dataset_id}' (see error below).\n\n"
+                f"You can try downloading it manually by opening the following URL(s) "
+                f"in your browser:\n{url_list}\n"
+                f"and placing the file(s) at{extract_hint}:\n{file_list}\n\n"
+                "If this does not work, please file an issue at "
+                "https://github.com/reliable-ai/fairground/issues"
+            )
+            raise
 
     def load(
         self,
@@ -425,6 +448,7 @@ class Dataset:
 
         feature_columns = self.get_feature_columns(df=df)
         target_lvl_good_bad = self.get_target_lvl_good_value()
+        sensitive_grouping = self.get_sensitive_grouping()
 
         return transform(
             df=df,
@@ -432,6 +456,7 @@ class Dataset:
             feature_columns=feature_columns,
             target_column=target_column,
             target_lvl_good_bad=target_lvl_good_bad,
+            sensitive_grouping=sensitive_grouping,
             **kwargs,
         )
 
@@ -662,6 +687,27 @@ class Dataset:
             # This is currently only an issue for the Drug dataset
             target_col = target_cols[0]
         return target_col
+
+    def get_sensitive_grouping(self) -> Dict[str, List[str]]:
+        """Return annotated sensitive conditions.
+
+        Groupings are evaluated using binarize_column(). Two conditions retain
+        labels [1, 0]; other group counts use labels 0, 1, ... in order.
+
+        Returns:
+            Dict[str, List[str]]: Mapping of sensitive column names to nonempty condition lists
+        """
+        value = self.info.get("sensitive_grouping")
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return {}
+        try:
+            grouping = json.loads(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("sensitive_grouping must be a JSON object.") from exc
+        if not isinstance(grouping, dict):
+            raise ValueError("sensitive_grouping must be a JSON object.")
+        # Per-column conditions are validated in transform().
+        return grouping
 
     def get_target_lvl_good_value(self) -> Optional[str]:
         """
