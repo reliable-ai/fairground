@@ -405,6 +405,7 @@ class Dataset:
 
         feature_columns = self.get_feature_columns(df=df)
         target_lvl_good_bad = self.get_target_lvl_good_value()
+        sensitive_grouping = self.get_sensitive_grouping()
 
         return transform(
             df=df,
@@ -412,6 +413,7 @@ class Dataset:
             feature_columns=feature_columns,
             target_column=target_column,
             target_lvl_good_bad=target_lvl_good_bad,
+            sensitive_grouping=sensitive_grouping,
             **kwargs,
         )
 
@@ -642,6 +644,27 @@ class Dataset:
             # This is currently only an issue for the Drug dataset
             target_col = target_cols[0]
         return target_col
+
+    def get_sensitive_grouping(self) -> Dict[str, List[str]]:
+        """Return annotated sensitive conditions.
+
+        Groupings are evaluated using binarize_column(). Two conditions retain
+        labels [1, 0]; other group counts use labels 0, 1, ... in order.
+
+        Returns:
+            Dict[str, List[str]]: Mapping of sensitive column names to nonempty condition lists
+        """
+        value = self.info.get("sensitive_grouping")
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return {}
+        try:
+            grouping = json.loads(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("sensitive_grouping must be a JSON object.") from exc
+        if not isinstance(grouping, dict):
+            raise ValueError("sensitive_grouping must be a JSON object.")
+        # Per-column conditions are validated in transform().
+        return grouping
 
     def get_target_lvl_good_value(self) -> Optional[str]:
         """

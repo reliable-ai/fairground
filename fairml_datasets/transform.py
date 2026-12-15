@@ -125,9 +125,12 @@ def transform(
     ] = "new_value",
     transform_target: Literal["auto", "good_bad", "majority_minority"] = "auto",
     transform_sensitive_columns: Literal["none", "intersection_binary"] = "none",
-    transform_sensitive_values: Literal["majority_minority", "none"] = "none",
+    transform_sensitive_values: Literal[
+        "grouping_only", "majority_minority", "none"
+    ] = "grouping_only",
     transform_categorical: Literal["dummy", "none"] = "dummy",
     max_categorical_levels: Optional[int] = 200,
+    sensitive_grouping: Optional[dict[str, List[str]]] = None,
 ) -> tuple[pd.DataFrame, PreprocessingInfo]:
     """
     Transform a DataFrame for fairness analysis.
@@ -143,9 +146,16 @@ def transform(
         transform_na_character: Strategy for handling missing values in categorical columns
         transform_target: Strategy for transforming the target column
         transform_sensitive_columns: Strategy for handling multiple sensitive columns
-        transform_sensitive_values: Strategy for transforming sensitive values
+        transform_sensitive_values: "grouping_only" applies annotated groupings
+            and leaves other attributes unchanged (default). "majority_minority" further encodes
+            all sensitive attributes into two groups based on frequency. "none" leaves all
+            sensitive values unchanged.
         transform_categorical: Strategy for transforming categorical columns
         max_categorical_levels: Limit the number of unique values in categorical columns. Set to None to disable.
+        sensitive_grouping: Nonempty lists of mutually exclusive, exhaustive
+            conditions per column, applied after missing-value handling unless
+            sensitive transformation is "none". Two groups retain labels [1, 0];
+            all other group counts use labels 0, 1, ... in condition order.
 
     Returns:
         tuple[pd.DataFrame, PreprocessingInfo]: Transformed DataFrame and preprocessing information
@@ -242,10 +252,43 @@ def transform(
 
     # Turn sensitive column(s) into 0 / 1
     logger.debug(f"Transforming sensitive values: {transform_sensitive_values}")
-    if transform_sensitive_values == "majority_minority":
-        # MAJOR ASSUMPTION: the majority class is always the positive class
+    if transform_sensitive_values in ("grouping_only", "majority_minority"):
         for sensitive_column in sensitive_columns:
-            df[sensitive_column] = encode_majority_minority(df[sensitive_column])
+            conditions = (sensitive_grouping or {}).get(sensitive_column)
+            if conditions is None:
+                continue
+            if (
+                not isinstance(conditions, list)
+                or not conditions
+                or not all(isinstance(c, str) and c.strip() for c in conditions)
+            ):
+                raise ValueError(
+                    f"Sensitive grouping for '{sensitive_column}' must contain "
+                    "a nonempty list of nonempty conditions."
+                )
+            masks = [
+                binarize_column(df[sensitive_column], condition).astype(bool)
+                for condition in conditions
+            ]
+            match_counts = sum(masks)
+            if (match_counts == 0).any():
+                raise ValueError(
+                    f"Sensitive grouping for '{sensitive_column}' is not exhaustive: "
+                    "each observed value must match exactly one group."
+                )
+            if (match_counts > 1).any():
+                raise ValueError(
+                    f"Sensitive grouping for '{sensitive_column}' overlaps: "
+                    "each observed value must match exactly one group."
+                )
+            labels = [1, 0] if len(masks) == 2 else range(len(masks))
+            grouped = pd.Series(0, index=df.index, dtype=int)
+            for label, mask in zip(labels, masks):
+                grouped.loc[mask] = label
+            df[sensitive_column] = grouped
+        if transform_sensitive_values == "majority_minority":
+            for sensitive_column in sensitive_columns:
+                df[sensitive_column] = encode_majority_minority(df[sensitive_column])
     elif transform_sensitive_values == "none":
         pass
     else:
@@ -256,6 +299,11 @@ def transform(
     # Handle multiple sensitive columns
     logger.debug(f"Transforming sensitive columns: {transform_sensitive_columns}")
     if transform_sensitive_columns == "intersection_binary":
+        if not df[sensitive_columns].isin([0, 1]).all().all():
+            raise ValueError(
+                "intersection_binary requires sensitive values encoded as 0/1. "
+                "Use transform_sensitive_values='majority_minority' to binarize groups."
+            )
         # Compute intersection of all sensitive columns
         df["sensitive_intersection"] = df[sensitive_columns].all(axis=1).astype(int)
         df.drop(columns=sensitive_columns, inplace=True)

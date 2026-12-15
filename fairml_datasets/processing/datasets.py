@@ -54,6 +54,7 @@ def binarize_column(
 
     Converts the values in a column to binary (0 or 1) based on the provided condition.
     The condition can be a direct value, a list of values, or a numerical comparison.
+    Conditions can be combined with uppercase AND/OR (AND takes precedence).
 
     Args:
         column: Pandas Series to be binarized
@@ -64,6 +65,10 @@ def binarize_column(
     Returns:
         pd.Series: Binarized column
     """
+    condition = condition.strip()
+    if not condition:
+        raise ValueError("Binarization condition must not be empty.")
+
     # Strip strings if applicable
     if column.dtype in ["object", "string"]:
         column = column.str.strip()
@@ -74,6 +79,14 @@ def binarize_column(
         column = column.astype(str).apply(
             lambda x: val_success if x == condition else val_failed
         )
+    elif " OR " in condition or " AND " in condition:
+        mask = pd.Series(False, index=column.index)
+        for alternative in condition.split(" OR "):
+            conjunction = pd.Series(True, index=column.index)
+            for term in alternative.split(" AND "):
+                conjunction &= binarize_column(column, term).astype(bool)
+            mask |= conjunction
+        column = mask.map({True: val_success, False: val_failed})
     else:
         # Value is not present directly -> try to parse value specification
         if "," in condition:
@@ -87,7 +100,7 @@ def binarize_column(
         elif condition.startswith((">", "<")):
             # Numerical one-sided comparison
             # Check for whether second character is = (for >=, <=)
-            includes_equal = condition[1] == "="
+            includes_equal = condition[1:2] == "="
 
             # Extract the numerical value
             condition_num = condition[2:] if includes_equal else condition[1:]
