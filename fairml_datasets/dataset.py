@@ -1,4 +1,5 @@
 import json
+from http.client import HTTPException
 from pathlib import Path
 import warnings
 import numpy as np
@@ -195,13 +196,35 @@ class Dataset:
         target_dir = directory / str(self.dataset_id)
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        return download_dataset(
-            urls=self.get_urls(),
-            filenames=self.get_filenames(),
-            target_directory=target_dir,
-            is_zip=self.info["is_zip"],
-            read_cache=read_cache,
-        )
+        urls = self.get_urls()
+        filenames = self.get_filenames()
+        try:
+            return download_dataset(
+                urls=urls,
+                filenames=filenames,
+                target_directory=target_dir,
+                is_zip=self.info["is_zip"],
+                read_cache=read_cache,
+            )
+        except (OSError, HTTPException):
+            url_list = "\n".join(f"  - {url}" for url in urls)
+            file_list = "\n".join(
+                f"  - {(target_dir / f).resolve()}" for f in filenames
+            )
+            extract_hint = (
+                " (extract the files from the zip archive)"
+                if self.info["is_zip"]
+                else ""
+            )
+            logger.error(
+                f"Failed to download dataset '{self.dataset_id}' (see error below).\n\n"
+                f"You can try downloading it manually by opening the following URL(s) "
+                f"in your browser:\n{url_list}\n"
+                f"and placing the file(s) at{extract_hint}:\n{file_list}\n\n"
+                "If this does not work, please file an issue at "
+                "https://github.com/reliable-ai/fairground/issues"
+            )
+            raise
 
     def load(
         self,
