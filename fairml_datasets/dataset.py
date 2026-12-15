@@ -24,6 +24,8 @@ from .file_handling import (
     download_dataset,
     load_dataset,
     DATASET_CACHE_DIR,
+    FALLBACK_CACHE_URL,
+    url_exists,
 )
 from .processing.datasets import (
     get_processing_script,
@@ -278,35 +280,53 @@ class Dataset:
                 self.info["download_url"] is not None
             ), "Dataset is missing download URL."
 
-            with tempfile.TemporaryDirectory() as temp_dir:
-                temp_dir = Path(temp_dir)
-                cache_download = cache_at == "downloaded"
-                download_dir = temp_dir if not cache_download else DOWNLOAD_CACHE_DIR
-
-                # Step 1: Download the dataset
-                locations = self._download(
-                    directory=download_dir, read_cache=cache_download
-                )
-                if stage == "downloaded":
-                    # Cast to DataFrame so we can stick to one return type
-                    return pd.DataFrame({"file_paths": [str(loc) for loc in locations]})
-
-                # Step 2: Load the dataset
-                if has_script and isinstance(script, LoadingScript):
-                    dataset = script.load(locations)
-                    assert (
-                        dataset is not None
-                    ), "LoadingScript returned None, maybe a return was missing?"
-                else:
-                    assert (
-                        len(locations) == 1
-                    ), "Multiple files, but no custom script to handle them."
-
-                    dataset = load_dataset(
-                        location=locations[0],
-                        data_format=self.info["format"],
-                        colnames=self.info["colnames"],
+            try:
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    temp_dir = Path(temp_dir)
+                    cache_download = cache_at == "downloaded"
+                    download_dir = (
+                        temp_dir if not cache_download else DOWNLOAD_CACHE_DIR
                     )
+
+                    # Step 1: Download the dataset
+                    locations = self._download(
+                        directory=download_dir, read_cache=cache_download
+                    )
+                    if stage == "downloaded":
+                        # Cast to DataFrame so we can stick to one return type
+                        return pd.DataFrame(
+                            {"file_paths": [str(loc) for loc in locations]}
+                        )
+
+                    # Step 2: Load the dataset
+                    if has_script and isinstance(script, LoadingScript):
+                        dataset = script.load(locations)
+                        assert (
+                            dataset is not None
+                        ), "LoadingScript returned None, maybe a return was missing?"
+                    else:
+                        assert (
+                            len(locations) == 1
+                        ), "Multiple files, but no custom script to handle them."
+
+                        dataset = load_dataset(
+                            location=locations[0],
+                            data_format=self.info["format"],
+                            colnames=self.info["colnames"],
+                        )
+            except Exception as source_error:
+                fallback_url = FALLBACK_CACHE_URL.format(dataset_id=self.dataset_id)
+                # Not in cache e.g. due to license issue
+                if stage == "downloaded" or not url_exists(fallback_url):
+                    raise
+                warnings.warn(
+                    f"Loading dataset {self.dataset_id} from its original source failed "
+                    f"({source_error!r}). Falling back to the Fairground dataset cache ({fallback_url})."
+                )
+                try:
+                    dataset = pd.read_parquet(fallback_url, engine="fastparquet")
+                except Exception as fallback_error:
+                    raise fallback_error from source_error
         else:
             if stage == "downloaded":
                 warnings.warn(
