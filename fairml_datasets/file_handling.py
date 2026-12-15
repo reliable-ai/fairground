@@ -8,7 +8,7 @@ various formats into pandas DataFrames.
 
 import tempfile
 from pathlib import Path
-from urllib.request import urlretrieve
+from urllib.request import Request, urlopen, urlretrieve
 import zipfile
 import re
 import pandas as pd
@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 ROOT_CACHE_DIR = Path("cache")
 DATASET_CACHE_DIR = ROOT_CACHE_DIR / "datasets"
 DOWNLOAD_CACHE_DIR = ROOT_CACHE_DIR / "downloads"
+FALLBACK_CACHE_URL = "https://raw.githubusercontent.com/reliable-ai/fairground-dataset-cache/main/fairground_cache/{dataset_id}.parquet"
 
 
 def _download_file(url: str, destination: Path):
@@ -37,6 +38,15 @@ def _download_file(url: str, destination: Path):
     logger.info(f"Downloading file from internet ({url}).")
 
     urlretrieve(url, destination)
+
+
+def url_exists(url: str) -> bool:
+    """Check whether a URL is reachable, using a HEAD request."""
+    try:
+        with urlopen(Request(url, method="HEAD"), timeout=10):
+            return True
+    except Exception:
+        return False
 
 
 def download_dataset(

@@ -717,3 +717,38 @@ def test_realworld_folktables_acsincome_small_dataset_train_test_val_split():
     assert list(df_train.columns) == list(df_transformed.columns)
     assert list(df_test.columns) == list(df_transformed.columns)
     assert list(df_val.columns) == list(df_transformed.columns)
+
+
+@patch("fairml_datasets.dataset.url_exists", return_value=True)
+@patch("fairml_datasets.dataset.pd.read_parquet")
+@patch("fairml_datasets.dataset.Dataset._download", side_effect=OSError("source down"))
+def test_load_falls_back_to_dataset_cache(
+    mock_download, mock_read_parquet, mock_url_exists, make_info
+):
+    """If the original source fails, data is loaded from the Fairground cache with a warning."""
+    cached_df = pd.DataFrame({"a": [1]})
+    mock_read_parquet.return_value = cached_df
+    dataset = Dataset(info=make_info())
+
+    with pytest.warns(
+        UserWarning, match="Falling back to the Fairground dataset cache"
+    ):
+        result = dataset.load(stage="loaded", check_cache=False)
+
+    assert result is cached_df
+    assert "fairground-dataset-cache" in mock_read_parquet.call_args[0][0]
+
+
+@patch("fairml_datasets.dataset.url_exists", return_value=False)
+@patch("fairml_datasets.dataset.pd.read_parquet")
+@patch("fairml_datasets.dataset.Dataset._download", side_effect=OSError("source down"))
+def test_load_raises_original_error_if_not_in_cache(
+    mock_download, mock_read_parquet, mock_url_exists, make_info
+):
+    """If the dataset is not in the cache, the original error is raised."""
+    dataset = Dataset(info=make_info())
+
+    with pytest.raises(OSError, match="source down"):
+        dataset.load(stage="loaded", check_cache=False)
+
+    mock_read_parquet.assert_not_called()
